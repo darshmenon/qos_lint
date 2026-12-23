@@ -1,0 +1,132 @@
+import math
+from pathlib import Path
+
+import pytest
+
+import qos_lint
+
+SAMPLE = Path(__file__).parent.parent / "examples" / "sample_graph.txt"
+
+
+def endpoint(**overrides):
+    qos = {
+        "Reliability": "RELIABLE",
+        "Durability": "VOLATILE",
+        "Deadline": "Infinite",
+        "Liveliness": "AUTOMATIC",
+        "Liveliness lease duration": "Infinite",
+    }
+    qos.update({key.replace("_", " "): value for key, value in overrides.items()})
+    return qos_lint.Endpoint(node="/n", qos=qos)
+
+
+def policies(pub, sub):
+    return [m.policy for m in qos_lint.check_pair("/t", pub, sub)[0]]
+
+
+def test_sample_dump_finds_each_mismatch():
+    topics = qos_lint.parse_dump(SAMPLE.read_text())
+    mismatches, warnings, pairs = qos_lint.lint(topics)
+    assert [(m.topic, m.policy) for m in mismatches] == [
+        ("/scan", "Reliability"),
+        ("/map", "Durability"),
+        ("/cmd_vel", "Deadline"),
+        ("/heartbeat", "Liveliness"),
+        ("/heartbeat", "Liveliness lease duration"),
+    ]
+    assert not warnings
+    assert pairs == 5
+    assert mismatches[0].publisher == "/lidar_driver"
+    assert mismatches[0].subscription == "/costmap"
+
+
+@pytest.mark.parametrize(
+    "policy, weak, strong",
+    [
+        ("Reliability", "BEST_EFFORT", "RELIABLE"),
+        ("Durability", "VOLATILE", "TRANSIENT_LOCAL"),
+        ("Liveliness", "AUTOMATIC", "MANUAL_BY_TOPIC"),
+    ],
+)
+def test_only_a_weaker_offer_is_a_mismatch(policy, weak, strong):
+    low, high = endpoint(**{policy: weak}), endpoint(**{policy: strong})
+    assert policies(low, high) == [policy]
+    assert policies(high, low) == []
+    assert policies(high, high) == []
+
+
+@pytest.mark.parametrize("policy", ["Deadline", "Liveliness_lease_duration"])
+def test_durations(policy):
+    fast = endpoint(**{policy: "100000000 nanoseconds"})
+    slow = endpoint(**{policy: "200000000 nanoseconds"})
+    unset = endpoint()
+    assert policies(slow, fast) == [policy.replace("_", " ")]
+    assert policies(unset, fast) == [policy.replace("_", " ")]
+    assert policies(fast, slow) == []
+    assert policies(fast, fast) == []
+    assert policies(fast, unset) == []
+
+
+@pytest.mark.parametrize(
+    "value", ["Infinite", "0 nanoseconds", "9223372036854775807 nanoseconds"]
+)
+def test_unset_durations_are_infinite(value):
+    assert qos_lint.duration_ns(value) == math.inf
+
+
+def test_unknown_values_are_reported_not_guessed():
+    found, skipped = qos_lint.check_pair(
+        "/t", endpoint(Reliability="UNKNOWN"), endpoint()
+    )
+    assert found == []
+    assert skipped == ["Reliability"]
+
+
+def test_raw_single_topic_output_without_header():
+    block = SAMPLE.read_text().split("Topic: /map")[0].replace("Topic: /scan\n", "")
+    topics = qos_lint.parse_dump(block + block)
+    assert [t.name for t in topics] == ["<unnamed topic>"] * 2
+    assert len(qos_lint.lint(topics)[0]) == 2
+
+
+def test_namespace_is_part_of_the_node_name():
+    text = SAMPLE.read_text().replace("Node namespace: /", "Node namespace: /robot1")
+    assert qos_lint.parse_dump(text)[0].publishers[0].node == "/robot1/lidar_driver"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "",
+        "hello",
+        "Unknown topic '/x'",
+        "Topic: /x\n",
+        "Type: a/msg/B\nPublisher count: 1\nSubscription count: 0\n",  # no -v
+    ],
+)
+def test_unusable_dumps_are_errors(text):
+    with pytest.raises(qos_lint.LintError):
+        qos_lint.parse_dump(text)
+
+
+def test_exit_codes(tmp_path, capsys):
+    assert qos_lint.main([str(SAMPLE)]) == 1
+    assert "5 mismatch(es)" in capsys.readouterr().out
+
+    clean = tmp_path / "clean.txt"
+    clean.write_text("Topic: /chatter" + SAMPLE.read_text().split("Topic: /chatter")[1])
+    assert qos_lint.main([str(clean)]) == 0
+
+    assert qos_lint.main([str(tmp_path / "missing.txt")]) == 2
+
+
+def test_live_scan(monkeypatch):
+    sample = SAMPLE.read_text()
+    chatter = sample.split("Topic: /chatter\n")[1]
+
+    def fake_ros2(*args):
+        return "/chatter\n" if args[0] == "list" else chatter
+
+    monkeypatch.setattr(qos_lint, "ros2", fake_ros2)
+    topics = qos_lint.parse_dump(qos_lint.scan(None))
+    assert [t.name for t in topics] == ["/chatter"]
