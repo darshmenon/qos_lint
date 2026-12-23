@@ -2,11 +2,12 @@
 """Find ROS 2 publisher/subscriber pairs whose QoS settings cannot connect."""
 
 import argparse
+import json
 import math
 import re
 import subprocess
 import sys
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 
 # Higher rank means a stronger guarantee. A publisher must offer at least what
 # the subscriber requests. Values not listed here (UNKNOWN, SYSTEM_DEFAULT)
@@ -301,6 +302,7 @@ def main(argv=None):
     parser.add_argument(
         "--no-daemon", action="store_true", help="live scan without the ros2 daemon"
     )
+    parser.add_argument("--json", action="store_true", help="print the result as JSON")
     args = parser.parse_args(argv)
     if args.dump and (args.topic or args.save or args.no_daemon):
         parser.error("--topic, --save and --no-daemon only apply to a live scan")
@@ -322,7 +324,16 @@ def main(argv=None):
         return 2
 
     mismatches, warnings, pairs = lint(topics)
-    print(report(mismatches, warnings, pairs, len(topics)))
+    if args.json:
+        result = {
+            "mismatches": [asdict(m) for m in mismatches],
+            "warnings": warnings,
+            "pairs": pairs,
+            "topics": len(topics),
+        }
+        print(json.dumps(result, indent=2))
+    else:
+        print(report(mismatches, warnings, pairs, len(topics)))
     if not pairs:
         print(
             "qos_lint: nothing to check: no topic has both a publisher and a "

@@ -1,3 +1,4 @@
+import json
 import math
 from pathlib import Path
 
@@ -170,3 +171,15 @@ def test_nothing_to_check_is_not_a_pass(tmp_path, capsys):
     )
     assert qos_lint.main([str(idle)]) == 2
     assert "nothing to check" in capsys.readouterr().err
+
+
+def test_json_output(tmp_path, capsys):
+    assert qos_lint.main(["--json", str(SAMPLE)]) == 1
+    result = json.loads(capsys.readouterr().out)
+    assert (result["pairs"], result["topics"], result["warnings"]) == (5, 5, [])
+    assert len(result["mismatches"]) == 5
+    assert result["mismatches"][0]["topic"] == "/scan"
+    assert result["mismatches"][0]["offered"] == "BEST_EFFORT"
+
+    assert qos_lint.main(["--json", str(tmp_path / "missing.txt")]) == 2
+    assert capsys.readouterr().out == ""
