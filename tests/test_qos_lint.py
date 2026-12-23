@@ -130,3 +130,43 @@ def test_live_scan(monkeypatch):
     monkeypatch.setattr(qos_lint, "ros2", fake_ros2)
     topics = qos_lint.parse_dump(qos_lint.scan(None))
     assert [t.name for t in topics] == ["/chatter"]
+
+
+def fake_graph(monkeypatch, listed, existing):
+    chatter = SAMPLE.read_text().split("Topic: /chatter\n")[1]
+
+    def fake_ros2(*args):
+        if args[0] == "list":
+            return "".join(f"{name}\n" for name in listed)
+        if args[2] in existing:
+            return chatter
+        raise qos_lint.LintError(f"failed: Unknown topic '{args[2]}'")
+
+    monkeypatch.setattr(qos_lint, "ros2", fake_ros2)
+
+
+def test_topic_that_vanishes_mid_scan_is_skipped(monkeypatch, capsys):
+    fake_graph(monkeypatch, ["/gone", "/chatter"], ["/chatter"])
+    topics = qos_lint.parse_dump(qos_lint.scan(None))
+    assert [t.name for t in topics] == ["/chatter"]
+    assert "/gone disappeared" in capsys.readouterr().err
+
+
+def test_requested_topic_must_exist(monkeypatch):
+    fake_graph(monkeypatch, [], [])
+    with pytest.raises(qos_lint.LintError, match="Unknown topic"):
+        qos_lint.scan(["/nope"])
+
+
+def test_topic_without_leading_slash(monkeypatch):
+    fake_graph(monkeypatch, [], ["/chatter"])
+    assert qos_lint.scan(["chatter"]).startswith("Topic: /chatter\n")
+
+
+def test_nothing_to_check_is_not_a_pass(tmp_path, capsys):
+    idle = tmp_path / "idle.txt"
+    idle.write_text(
+        "Topic: /rosout\nType: a/msg/B\nPublisher count: 0\nSubscription count: 0\n"
+    )
+    assert qos_lint.main([str(idle)]) == 2
+    assert "nothing to check" in capsys.readouterr().err

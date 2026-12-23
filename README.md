@@ -33,7 +33,8 @@ Try it without ROS:
 ```
 
 The exit code is 0 when no mismatch is found, 1 when there is at least one and
-2 when the input cannot be read, so it can gate a CI job.
+2 when the input cannot be read or holds no publisher/subscriber pair to check,
+so it can gate a CI job without passing on an empty graph.
 
 ## Dump format
 

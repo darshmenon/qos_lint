@@ -265,14 +265,28 @@ def ros2(*args):
 
 
 def scan(names, no_daemon=False):
-    """Collect a dump of the running graph."""
+    """Collect a dump of the running graph.
+
+    Topics named by the user must exist. In a full scan, a topic that vanishes
+    between being listed and being read is left out with a warning.
+    """
     extra = ["--no-daemon", "--spin-time", "3"] if no_daemon else []
-    names = names or ros2("list", *extra).split()
-    if not names:
+    requested = bool(names)
+    if requested:
+        names = ["/" + name.lstrip("/") for name in names]
+    else:
+        names = ros2("list", *extra).split()
+    blocks = []
+    for name in names:
+        try:
+            blocks.append(f"Topic: {name}\n{ros2('info', '-v', name, *extra)}\n")
+        except LintError as error:
+            if requested or "Unknown topic" not in str(error):
+                raise
+            print(f"qos_lint: warning: {name} disappeared, skipped", file=sys.stderr)
+    if not blocks:
         raise LintError("no topics on the running graph")
-    return "".join(
-        f"Topic: {name}\n{ros2('info', '-v', name, *extra)}\n" for name in names
-    )
+    return "".join(blocks)
 
 
 def main(argv=None):
@@ -309,6 +323,13 @@ def main(argv=None):
 
     mismatches, warnings, pairs = lint(topics)
     print(report(mismatches, warnings, pairs, len(topics)))
+    if not pairs:
+        print(
+            "qos_lint: nothing to check: no topic has both a publisher and a "
+            "subscriber. Are the nodes running and discovered?",
+            file=sys.stderr,
+        )
+        return 2
     return 1 if mismatches else 0
 
 
