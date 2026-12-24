@@ -8,22 +8,14 @@ It checks reliability, durability, deadline, liveliness and liveliness lease
 duration. It needs Python 3.8 or newer and nothing else. A sourced ROS 2 setup
 is only needed to scan a running graph.
 
-## Use
+## Install and first run
 
 ```bash
-./qos_lint.py                        # scan every topic on the running graph
-./qos_lint.py -t /scan -t /map       # only these topics
-./qos_lint.py --save graph.txt       # scan and keep the dump
-./qos_lint.py graph.txt              # check a saved dump
-./qos_lint.py --json graph.txt       # machine-readable result
-ros2 topic info -v /scan | ./qos_lint.py -
+pip install git+https://github.com/darshmenon/qos_lint.git
+qos_lint --demo
 ```
 
-Try it without ROS:
-
-```bash
-./qos_lint.py examples/sample_graph.txt
-```
+`--demo` checks a built-in example, so it needs no robot, no ROS and no files. It prints (exit code 1, because mismatches were found):
 
 ```
 /scan: Reliability mismatch
@@ -31,11 +23,70 @@ Try it without ROS:
   subscriber  /costmap requests RELIABLE
   why: The subscriber demands that every message is delivered (RELIABLE), but the publisher only sends best effort and never retransmits.
   fix: Set the subscriber to BEST_EFFORT (usual for sensor data, qos_profile_sensor_data), or set the publisher to RELIABLE.
+
+/map: Durability mismatch
+  publisher   /map_server offers VOLATILE
+  subscriber  /planner requests TRANSIENT_LOCAL
+  why: The subscriber wants old messages replayed when it joins late (TRANSIENT_LOCAL), but the publisher does not keep any (VOLATILE).
+  fix: Set the publisher to TRANSIENT_LOCAL, or set the subscriber to VOLATILE if it can live without the earlier messages.
+
+/cmd_vel: Deadline mismatch
+  publisher   /teleop offers 200 ms
+  subscriber  /base_controller requests 100 ms
+  why: The subscriber expects a message at least every 100 ms, but the publisher only promises one every 200 ms.
+  fix: Set the publisher's deadline to 100 ms or shorter, or raise the subscriber's deadline to 200 ms or longer.
+
+/heartbeat: Liveliness mismatch
+  publisher   /motor_driver offers AUTOMATIC
+  subscriber  /safety_monitor requests MANUAL_BY_TOPIC
+  why: The subscriber requires MANUAL_BY_TOPIC liveliness, a stricter proof that the publisher is alive than the AUTOMATIC it offers.
+  fix: Set the publisher to MANUAL_BY_TOPIC (it must then assert liveliness itself), or set the subscriber to AUTOMATIC.
+
+/heartbeat: Liveliness lease duration mismatch
+  publisher   /motor_driver offers infinite
+  subscriber  /safety_monitor requests 500 ms
+  why: The subscriber wants to know within 500 ms that the publisher died, but the publisher's lease is infinite.
+  fix: Set the publisher's liveliness lease duration to 500 ms or shorter, or remove the subscriber's liveliness lease duration.
+
+5 mismatch(es) in 5 publisher/subscriber pair(s) on 5 topic(s).
 ```
+
+You can also run `qos_lint.py` straight from a checkout, with no install.
+
+## Use on your own system
+
+```bash
+qos_lint                         # scan every topic on the running graph
+qos_lint -t /scan -t /map        # only these topics
+qos_lint --save graph.txt        # scan and keep the dump
+qos_lint graph.txt               # check a saved dump
+qos_lint --json graph.txt        # machine-readable result
+qos_lint --strict graph.txt      # warnings also fail the run
+ros2 topic info -v /scan | qos_lint -
+```
+
+A live scan needs a sourced ROS 2 setup and running nodes. Without ROS, check a dump someone else saved with `--save`.
+
+## Why this and not ros2 doctor or rqt
+
+`ros2 doctor` checks the installation, the network and whether each topic has both publishers and subscribers, but it does not compare the QoS of each publisher/subscriber pair. At run time ROS 2 only logs a short "incompatible QoS" warning inside the node that is affected. rqt shows the graph and the data, not why two endpoints will never connect. `qos_lint` takes the QoS each endpoint reports, checks every pair against the documented compatibility rules and tells you which policy blocks it, why, and what to change. It also works on a saved dump, so you can check a system you cannot reach, or gate a CI job.
+
+## Exit codes, JSON and CI
 
 The exit code is 0 when no mismatch is found, 1 when there is at least one and
 2 when the input cannot be read or holds no publisher/subscriber pair to check,
 so it can gate a CI job without passing on an empty graph.
+
+With `--strict` a warning (a value that could not be judged) also gives exit code 1, so a clean result then means every checked policy was readable.
+
+### In CI
+
+Save a dump from a launched system once, then gate on it:
+
+```yaml
+- run: pip install git+https://github.com/darshmenon/qos_lint.git
+- run: qos_lint --strict graph.txt
+```
 
 With `--json` the result is one object with `mismatches`, `warnings`, `pairs`
 and `topics`. Each mismatch has `topic`, `policy`, `publisher`, `subscription`,

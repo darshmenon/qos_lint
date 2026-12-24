@@ -183,3 +183,50 @@ def test_json_output(tmp_path, capsys):
 
     assert qos_lint.main(["--json", str(tmp_path / "missing.txt")]) == 2
     assert capsys.readouterr().out == ""
+
+
+WARNING_ONLY = Path(__file__).parent.parent / "examples" / "warning_only_graph.txt"
+
+
+def test_warning_only_dump_passes_unless_strict(capsys):
+    assert qos_lint.main([str(WARNING_ONLY)]) == 0
+    assert "warning:" in capsys.readouterr().out
+    assert qos_lint.main(["--strict", str(WARNING_ONLY)]) == 1
+
+
+def test_strict_does_not_change_a_clean_or_mismatching_result():
+    assert qos_lint.main(["--strict", str(SAMPLE)]) == 1
+
+
+def test_demo_dump_equals_the_example_file(capsys):
+    assert qos_lint.DEMO_DUMP == SAMPLE.read_text()
+    assert qos_lint.main(["--demo"]) == 1
+    assert "Reliability mismatch" in capsys.readouterr().out
+
+
+def test_demo_rejects_other_input():
+    with pytest.raises(SystemExit):
+        qos_lint.main(["--demo", "graph.txt"])
+
+
+def test_errors_say_what_to_do_next(tmp_path, capsys, monkeypatch):
+    assert qos_lint.main([str(tmp_path / "missing.txt")]) == 2
+    err = capsys.readouterr().err
+    assert "cannot read" in err and "--demo" in err and "Errno" not in err
+    empty = tmp_path / "empty.txt"
+    empty.write_text("")
+    assert qos_lint.main([str(empty)]) == 2
+    assert "--demo" in capsys.readouterr().err
+    binary = tmp_path / "bin.dat"
+    binary.write_bytes(b"\xff\xfe\x00\x81")
+    assert qos_lint.main([str(binary)]) == 2
+    assert "not a text dump" in capsys.readouterr().err
+    monkeypatch.setenv("PATH", str(tmp_path))
+    assert qos_lint.main([]) == 2
+    assert "Source your ROS 2 setup" in capsys.readouterr().err
+
+
+def test_warning_explains_why_and_how_to_fix(capsys):
+    qos_lint.main([str(WARNING_ONLY)])
+    out = capsys.readouterr().out
+    assert "why:" in out and "fix:" in out

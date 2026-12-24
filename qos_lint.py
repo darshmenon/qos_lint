@@ -25,6 +25,190 @@ class LintError(Exception):
     pass
 
 
+HINT_DUMP = (
+    "Pass a dump made with `ros2 topic info -v` (or `qos_lint --save FILE` on a running system), "
+    "or run `qos_lint --demo` to see an example without ROS."
+)
+
+# the same text as examples/sample_graph.txt (a test keeps them equal), so a pip install has something to try
+DEMO_DUMP = """Topic: /scan
+Type: sensor_msgs/msg/LaserScan
+
+Publisher count: 1
+
+Node name: lidar_driver
+Node namespace: /
+Topic type: sensor_msgs/msg/LaserScan
+Endpoint type: PUBLISHER
+GID: 01.0f.01.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00
+QoS profile:
+  Reliability: BEST_EFFORT
+  History (Depth): KEEP_LAST (10)
+  Durability: VOLATILE
+  Lifespan: Infinite
+  Deadline: Infinite
+  Liveliness: AUTOMATIC
+  Liveliness lease duration: Infinite
+
+Subscription count: 1
+
+Node name: costmap
+Node namespace: /
+Topic type: sensor_msgs/msg/LaserScan
+Endpoint type: SUBSCRIPTION
+GID: 01.0f.02.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00
+QoS profile:
+  Reliability: RELIABLE
+  History (Depth): KEEP_LAST (10)
+  Durability: VOLATILE
+  Lifespan: Infinite
+  Deadline: Infinite
+  Liveliness: AUTOMATIC
+  Liveliness lease duration: Infinite
+
+Topic: /map
+Type: nav_msgs/msg/OccupancyGrid
+
+Publisher count: 1
+
+Node name: map_server
+Node namespace: /
+Topic type: nav_msgs/msg/OccupancyGrid
+Endpoint type: PUBLISHER
+GID: 01.0f.03.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00
+QoS profile:
+  Reliability: RELIABLE
+  History (Depth): KEEP_LAST (10)
+  Durability: VOLATILE
+  Lifespan: Infinite
+  Deadline: Infinite
+  Liveliness: AUTOMATIC
+  Liveliness lease duration: Infinite
+
+Subscription count: 1
+
+Node name: planner
+Node namespace: /
+Topic type: nav_msgs/msg/OccupancyGrid
+Endpoint type: SUBSCRIPTION
+GID: 01.0f.04.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00
+QoS profile:
+  Reliability: RELIABLE
+  History (Depth): KEEP_LAST (10)
+  Durability: TRANSIENT_LOCAL
+  Lifespan: Infinite
+  Deadline: Infinite
+  Liveliness: AUTOMATIC
+  Liveliness lease duration: Infinite
+
+Topic: /cmd_vel
+Type: geometry_msgs/msg/Twist
+
+Publisher count: 1
+
+Node name: teleop
+Node namespace: /
+Topic type: geometry_msgs/msg/Twist
+Endpoint type: PUBLISHER
+GID: 01.0f.05.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00
+QoS profile:
+  Reliability: RELIABLE
+  History (Depth): KEEP_LAST (10)
+  Durability: VOLATILE
+  Lifespan: Infinite
+  Deadline: 200000000 nanoseconds
+  Liveliness: AUTOMATIC
+  Liveliness lease duration: Infinite
+
+Subscription count: 1
+
+Node name: base_controller
+Node namespace: /
+Topic type: geometry_msgs/msg/Twist
+Endpoint type: SUBSCRIPTION
+GID: 01.0f.06.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00
+QoS profile:
+  Reliability: RELIABLE
+  History (Depth): KEEP_LAST (10)
+  Durability: VOLATILE
+  Lifespan: Infinite
+  Deadline: 100000000 nanoseconds
+  Liveliness: AUTOMATIC
+  Liveliness lease duration: Infinite
+
+Topic: /heartbeat
+Type: std_msgs/msg/Empty
+
+Publisher count: 1
+
+Node name: motor_driver
+Node namespace: /
+Topic type: std_msgs/msg/Empty
+Endpoint type: PUBLISHER
+GID: 01.0f.07.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00
+QoS profile:
+  Reliability: RELIABLE
+  History (Depth): KEEP_LAST (10)
+  Durability: VOLATILE
+  Lifespan: Infinite
+  Deadline: Infinite
+  Liveliness: AUTOMATIC
+  Liveliness lease duration: Infinite
+
+Subscription count: 1
+
+Node name: safety_monitor
+Node namespace: /
+Topic type: std_msgs/msg/Empty
+Endpoint type: SUBSCRIPTION
+GID: 01.0f.08.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00
+QoS profile:
+  Reliability: RELIABLE
+  History (Depth): KEEP_LAST (10)
+  Durability: VOLATILE
+  Lifespan: Infinite
+  Deadline: Infinite
+  Liveliness: MANUAL_BY_TOPIC
+  Liveliness lease duration: 500000000 nanoseconds
+
+Topic: /chatter
+Type: std_msgs/msg/String
+
+Publisher count: 1
+
+Node name: talker
+Node namespace: /
+Topic type: std_msgs/msg/String
+Endpoint type: PUBLISHER
+GID: 01.0f.09.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00
+QoS profile:
+  Reliability: RELIABLE
+  History (Depth): KEEP_LAST (10)
+  Durability: VOLATILE
+  Lifespan: Infinite
+  Deadline: Infinite
+  Liveliness: AUTOMATIC
+  Liveliness lease duration: Infinite
+
+Subscription count: 1
+
+Node name: listener
+Node namespace: /
+Topic type: std_msgs/msg/String
+Endpoint type: SUBSCRIPTION
+GID: 01.0f.0a.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00.00
+QoS profile:
+  Reliability: RELIABLE
+  History (Depth): KEEP_LAST (10)
+  Durability: VOLATILE
+  Lifespan: Infinite
+  Deadline: Infinite
+  Liveliness: AUTOMATIC
+  Liveliness lease duration: Infinite
+
+"""
+
+
 @dataclass
 class Endpoint:
     node: str = "?"
@@ -105,7 +289,7 @@ def parse_dump(text):
             endpoint.qos[key] = value
 
     if not topics:
-        raise LintError("no topics found: expected `ros2 topic info -v` output")
+        raise LintError(f"no topics found: expected `ros2 topic info -v` output. {HINT_DUMP}")
     for t in topics:
         if t.counts < 2:
             raise LintError(f"{t.name}: publisher or subscription count line is missing")
@@ -245,6 +429,11 @@ def report(mismatches, warnings, pairs, topic_count):
             "",
         ]
     lines += [f"warning: {w}" for w in warnings]
+    if warnings:
+        lines.append(
+            "  why: UNKNOWN or SYSTEM_DEFAULT values cannot be compared, so those pairs may still fail to connect.\n"
+            "  fix: set the policy explicitly on one side, or re-run on a live system where the middleware reports real values."
+        )
     lines.append(
         f"{len(mismatches)} mismatch(es) in {pairs} publisher/subscriber pair(s) "
         f"on {topic_count} topic(s)."
@@ -257,7 +446,7 @@ def ros2(*args):
     try:
         result = subprocess.run(command, capture_output=True, text=True, timeout=30)
     except FileNotFoundError:
-        raise LintError("`ros2` not found: source your ROS 2 setup, or pass a dump file")
+        raise LintError(f"`ros2` not found. Source your ROS 2 setup (for example `source /opt/ros/<distro>/setup.bash`) to scan a live graph. {HINT_DUMP}")
     except subprocess.TimeoutExpired:
         raise LintError(f"`{' '.join(command)}` timed out")
     if result.returncode != 0:
@@ -286,12 +475,24 @@ def scan(names, no_daemon=False):
                 raise
             print(f"qos_lint: warning: {name} disappeared, skipped", file=sys.stderr)
     if not blocks:
-        raise LintError("no topics on the running graph")
+        raise LintError("no topics on the running graph. Start your nodes first and give discovery a few seconds, or check ROS_DOMAIN_ID. " + HINT_DUMP)
     return "".join(blocks)
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(prog="qos_lint", description=__doc__)
+    parser = argparse.ArgumentParser(
+        prog="qos_lint",
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""examples:
+  qos_lint --demo                  try it without ROS, on a built-in example
+  qos_lint                         scan the running ROS 2 graph
+  qos_lint graph.txt               check a saved dump
+  ros2 topic info -v /scan | qos_lint -
+
+exit codes: 0 no mismatch, 1 mismatch found (or a warning with --strict),
+2 input could not be read or holds no publisher/subscriber pair""",
+    )
     parser.add_argument(
         "dump", nargs="?", help="saved dump to check ('-' for stdin); default: live graph"
     )
@@ -302,13 +503,21 @@ def main(argv=None):
     parser.add_argument(
         "--no-daemon", action="store_true", help="live scan without the ros2 daemon"
     )
+    parser.add_argument("--demo", action="store_true", help="check a built-in example dump (no ROS needed)")
     parser.add_argument("--json", action="store_true", help="print the result as JSON")
+    parser.add_argument(
+        "--strict", action="store_true", help="exit 1 on warnings too (UNKNOWN or SYSTEM_DEFAULT values)"
+    )
     args = parser.parse_args(argv)
     if args.dump and (args.topic or args.save or args.no_daemon):
         parser.error("--topic, --save and --no-daemon only apply to a live scan")
+    if args.demo and (args.dump or args.topic or args.save or args.no_daemon):
+        parser.error("--demo takes no other input")
 
     try:
-        if args.dump == "-":
+        if args.demo:
+            text = DEMO_DUMP
+        elif args.dump == "-":
             text = sys.stdin.read()
         elif args.dump:
             with open(args.dump, encoding="utf-8") as handle:
@@ -320,6 +529,10 @@ def main(argv=None):
                     handle.write(text)
         topics = parse_dump(text)
     except (LintError, OSError, UnicodeDecodeError) as error:
+        if isinstance(error, OSError):
+            error = f"cannot read {error.filename or 'input'}: {error.strerror or error}. {HINT_DUMP}"
+        elif isinstance(error, UnicodeDecodeError):
+            error = f"the input is not a text dump ({error.reason}). {HINT_DUMP}"
         print(f"qos_lint: {error}", file=sys.stderr)
         return 2
 
@@ -341,7 +554,7 @@ def main(argv=None):
             file=sys.stderr,
         )
         return 2
-    return 1 if mismatches else 0
+    return 1 if mismatches or (args.strict and warnings) else 0
 
 
 if __name__ == "__main__":
