@@ -493,6 +493,8 @@ HTML_STYLE = """
 --ink:#f0efec;--ink2:#c3c2b7;--grid:#2c2c2a;--axis:#383835;--series:#3987e5;--critical:#e66767;--warn:#e0b341;--good-text:#0ca30c;--band:rgba(255,255,255,.08)}}
 :root[data-theme="dark"]{color-scheme:dark;--surface:#1a1a19;--page:#0d0d0d;--ink:#f0efec;--ink2:#c3c2b7;--grid:#2c2c2a;
 --axis:#383835;--series:#3987e5;--critical:#e66767;--warn:#e0b341;--good-text:#0ca30c;--band:rgba(255,255,255,.08)}
+@media (prefers-color-scheme:dark){:root:where(:not([data-theme="light"])) .icon.warn{color:#1a1a19}}
+:root[data-theme="dark"] .icon.warn{color:#1a1a19}
 *{box-sizing:border-box}body{margin:0;background:var(--page);color:var(--ink);font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
 main{max-width:920px;margin:0 auto;padding:24px 16px 48px}
 h1{font-size:20px;margin:0 0 4px}h2{font-size:15px;margin:0 0 2px}
@@ -500,7 +502,7 @@ h1{font-size:20px;margin:0 0 4px}h2{font-size:15px;margin:0 0 2px}
 .sub{color:var(--ink2);margin:0 0 12px;font-size:13px}
 .banner{display:flex;gap:10px;align-items:center;font-size:18px;font-weight:600}
 .icon{display:inline-flex;width:26px;height:26px;border-radius:50%;align-items:center;justify-content:center;font-size:15px;color:#fff;background:var(--critical)}
-.icon.ok{background:#0ca30c}.icon.warn{background:var(--warn)}
+.icon.ok{background:#0ca30c}.icon.warn{background:var(--warn)}.icon.neutral{background:var(--muted)}
 .tag{font-weight:600;color:var(--good-text);white-space:nowrap}.tag.fail{color:var(--critical)}.tag.warn{color:var(--warn)}
 .scroll{overflow-x:auto}
 table{border-collapse:collapse;width:100%;font-size:12px}th,td{text-align:left;padding:4px 8px;border-top:1px solid var(--grid);vertical-align:top}
@@ -527,14 +529,14 @@ def pair_results(topics):
     """One row per (publisher, subscriber, policy): status is ok, mismatch or unknown."""
     rows = []
     for topic in topics:
-        for pub in topic.publishers:
-            for sub in topic.subscriptions:
+        for pi, pub in enumerate(topic.publishers):
+            for si, sub in enumerate(topic.subscriptions):
                 found, skipped = check_pair(topic.name, pub, sub)
                 bad = {m.policy: m for m in found}
                 for policy in POLICY_ORDER:
                     status = "mismatch" if policy in bad else "unknown" if policy in skipped else "ok"
                     rows.append({
-                        "topic": topic.name, "publisher": pub.node, "subscription": sub.node, "policy": policy,
+                        "topic": topic.name, "pi": pi, "si": si, "publisher": pub.node, "subscription": sub.node, "policy": policy,
                         "offered": endpoint_value(pub.qos, policy), "requested": endpoint_value(sub.qos, policy),
                         "status": status, "mismatch": bad.get(policy),
                     })
@@ -547,9 +549,11 @@ def html_report(topics, title="qos_lint report", strict=False):
     esc = html.escape
     rows = pair_results(topics)
     mismatches = [r for r in rows if r["status"] == "mismatch"]
-    warned = {(r["topic"], r["publisher"], r["subscription"]) for r in rows if r["status"] == "unknown"}
-    pairs = len({(r["topic"], r["publisher"], r["subscription"]) for r in rows})
-    if mismatches:
+    warned = {(r["topic"], r["pi"], r["si"]) for r in rows if r["status"] == "unknown"}
+    pairs = lint(topics)[2]
+    if not pairs:
+        mark, cls, word = "–", " neutral", "Nothing to check: no topic has both a publisher and a subscriber"
+    elif mismatches:
         mark, cls, word = "✕", "", f"FAIL: {len(mismatches)} QoS mismatch(es) in {pairs} publisher/subscriber pair(s)"
     elif warned and strict:
         mark, cls, word = "✕", "", f"FAIL (strict): {len(warned)} pair(s) could not be fully checked"
@@ -574,10 +578,10 @@ def html_report(topics, title="qos_lint report", strict=False):
             continue
         parts.append('<p class="sub">Who can talk to whom. Each cell is one publisher and one subscriber.</p><div class="scroll"><table><tr><th>publisher \\ subscriber</th>'
                      + "".join(f"<th>{esc(s.node)}</th>" for s in topic.subscriptions) + "</tr>")
-        for pub in topic.publishers:
+        for pi, pub in enumerate(topic.publishers):
             parts.append(f"<tr><th>{esc(pub.node)}</th>")
-            for sub in topic.subscriptions:
-                cell = [r for r in mine if r["publisher"] == pub.node and r["subscription"] == sub.node]
+            for si, sub in enumerate(topic.subscriptions):
+                cell = [r for r in mine if (r["pi"], r["si"]) == (pi, si)]
                 bad = [r["policy"] for r in cell if r["status"] == "mismatch"]
                 unk = [r["policy"] for r in cell if r["status"] == "unknown"]
                 text = []
@@ -590,18 +594,18 @@ def html_report(topics, title="qos_lint report", strict=False):
             parts.append("</tr>")
         parts.append("</table></div>")
 
-        ends = [("publisher", p) for p in topic.publishers] + [("subscriber", s) for s in topic.subscriptions]
+        ends = [("publisher", i, p) for i, p in enumerate(topic.publishers)] + [("subscriber", i, s) for i, s in enumerate(topic.subscriptions)]
         parts.append('<p class="sub" style="margin-top:14px">The QoS each endpoint reports. A ✕ marks a setting that takes part in a mismatch, a ! a value that cannot be judged.</p>'
                      '<div class="scroll"><table><tr><th>setting</th>'
-                     + "".join(f"<th>{role}<br>{esc(ep.node)}</th>" for role, ep in ends) + "</tr>")
+                     + "".join(f"<th>{role}<br>{esc(ep.node)}</th>" for role, _, ep in ends) + "</tr>")
         for policy in POLICY_ORDER:
             parts.append(f"<tr><th>{esc(policy)}</th>")
-            for role, ep in ends:
+            for role, idx, ep in ends:
                 value = esc(endpoint_value(ep.qos, policy))
                 if role == "publisher":
-                    mine_rows = [r for r in mine if r["publisher"] == ep.node and r["policy"] == policy]
+                    mine_rows = [r for r in mine if r["pi"] == idx and r["policy"] == policy]
                 else:
-                    mine_rows = [r for r in mine if r["subscription"] == ep.node and r["policy"] == policy]
+                    mine_rows = [r for r in mine if r["si"] == idx and r["policy"] == policy]
                 if any(r["status"] == "mismatch" for r in mine_rows):
                     parts.append(f'<td class="bad cell fail"><b>✕</b> {value}</td>')
                 elif any(r["status"] == "unknown" for r in mine_rows):
@@ -618,9 +622,11 @@ def html_report(topics, title="qos_lint report", strict=False):
             parts.append(f'<div class="finding"><div><code>{esc(m.policy)}</code> <b>{esc(m.topic)}</b>: publisher {esc(m.publisher)} offers '
                          f'<b>{esc(m.offered)}</b>, subscriber {esc(m.subscription)} requests <b>{esc(m.requested)}</b></div>'
                          f'<p class="why"><b>Why:</b> {esc(m.why)}</p><p class="fix"><b>Fix:</b> {esc(m.fix)}</p></div>')
-        for topic_name, pub_node, sub_node in sorted(warned):
-            names = ", ".join(r["policy"] for r in rows if (r["topic"], r["publisher"], r["subscription"]) == (topic_name, pub_node, sub_node)
+        for topic_name, pi, si in sorted(warned):
+            names = ", ".join(r["policy"] for r in rows if (r["topic"], r["pi"], r["si"]) == (topic_name, pi, si)
                               and r["status"] == "unknown")
+            pub_node = next(r["publisher"] for r in rows if (r["topic"], r["pi"], r["si"]) == (topic_name, pi, si))
+            sub_node = next(r["subscription"] for r in rows if (r["topic"], r["pi"], r["si"]) == (topic_name, pi, si))
             parts.append(f'<div class="finding"><div><code>! unchecked</code> <b>{esc(topic_name)}</b>: {esc(pub_node)} to {esc(sub_node)}, could not check {esc(names)}</div>'
                          f'<p class="why"><b>Why:</b> {esc(WARNING_WHY)}</p><p class="fix"><b>Fix:</b> {esc(WARNING_FIX)}</p></div>')
         parts.append("</section>")
@@ -730,21 +736,27 @@ def make_server(root, port):
                 parent = str(folder.parent.relative_to(root)) if folder != root else ""
                 self.reply(200, json.dumps({"root": root.name, "path": "" if folder == root else str(folder.relative_to(root)),
                                             "parent": "" if parent == "." else parent, "entries": entries}), "application/json")
-            except (LintError, OSError) as exc:
+            except (LintError, OSError, TypeError, ValueError) as exc:
                 self.reply(200, json.dumps({"error": str(exc)}), "application/json")
 
         def do_POST(self):
-            if not self.local() or self.path != "/api/check" or "json" not in (self.headers.get("Content-Type") or ""):
+            media = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+            if not self.local() or self.path != "/api/check" or media != "application/json":
                 return self.reply(403, json.dumps({"error": "forbidden"}), "application/json")
             try:
                 size = int(self.headers.get("Content-Length") or 0)
-                if size > 10000:
-                    raise LintError("request too large")
-                name = json.loads(self.rfile.read(size) or b"{}")["file"]
+                if not 0 <= size <= 10000:
+                    raise LintError("request too large or malformed")
+                body = json.loads(self.rfile.read(size) or b"{}")
+                name = body.get("file") if isinstance(body, dict) else None
+                if not isinstance(name, str):
+                    raise LintError("the request needs a file name as a string")
                 topics = parse_dump(inside(name).read_text(encoding="utf-8"))
                 self.reply(200, json.dumps({"html": html_report(topics, "qos_lint: " + name)}), "application/json")
-            except (LintError, OSError, KeyError, ValueError) as exc:
+            except (LintError, OSError, KeyError, TypeError, ValueError) as exc:
                 self.reply(200, json.dumps({"error": f"{exc}. {HINT_DUMP}" if isinstance(exc, LintError) else str(exc)}), "application/json")
+            except Exception:
+                self.reply(200, json.dumps({"error": "could not process the request"}), "application/json")
 
     return http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler), root
 

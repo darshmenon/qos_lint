@@ -325,3 +325,78 @@ def test_serve_rejects_other_input_and_a_missing_folder(tmp_path, capsys):
         qos_lint.main(["--serve", str(tmp_path), "--demo"])
     assert qos_lint.main(["--serve", str(tmp_path / "missing")]) == 2
     assert "not a folder" in capsys.readouterr().err
+
+
+def ep(node, kind, rel):
+    return qos_lint.Endpoint(node=node, kind=kind, qos={"Reliability": rel, "Durability": "VOLATILE"})
+
+
+def test_html_nothing_to_check_is_neutral_not_pass():
+    topic = qos_lint.Topic("/x", publishers=[ep("p", "PUBLISHER", "RELIABLE")])
+    page = qos_lint.html_report([topic])
+    assert "Nothing to check" in page and "PASS" not in page
+
+
+def test_html_keeps_endpoints_with_the_same_node_name_apart():
+    topic = qos_lint.Topic("/x", publishers=[ep("n", "PUBLISHER", "BEST_EFFORT"), ep("n", "PUBLISHER", "RELIABLE")],
+                           subscriptions=[ep("s", "SUBSCRIPTION", "RELIABLE")])
+    assert qos_lint.lint([topic])[2] == 2
+    page = qos_lint.html_report([topic])
+    assert "FAIL: 1 QoS mismatch(es) in 2 publisher/subscriber pair(s)" in page
+    assert page.count('<td class="cell fail"') == 1  # only the BEST_EFFORT publisher's cell
+    assert page.count('<td class="cell fail"><b>✕ mismatch</b>: Reliability') == 1
+    assert page.count("✕ mismatch") >= 2
+
+
+def test_dark_mode_warning_icon_has_a_dark_glyph():
+    assert qos_lint.HTML_STYLE.count(".icon.warn{color:#1a1a19}") == 2
+
+
+@pytest.fixture
+def running(tmp_path):
+    import threading
+    (tmp_path / "g.txt").write_text(qos_lint.DEMO_DUMP)
+    server, _ = qos_lint.make_server(tmp_path, 0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield server.server_address[1]
+    server.shutdown()
+    server.server_close()
+
+
+def raw(port, request):
+    import socket
+    with socket.create_connection(("127.0.0.1", port), timeout=3) as sock:
+        sock.sendall(request.encode())
+        data = b""
+        try:
+            while chunk := sock.recv(65536):
+                data += chunk
+        except socket.timeout:
+            return None
+    return data.decode(errors="replace")
+
+
+def post(port, body, ctype="application/json", length=None):
+    length = len(body) if length is None else length
+    return raw(port, f"POST /api/check HTTP/1.0\r\nHost: localhost\r\nContent-Type: {ctype}\r\nContent-Length: {length}\r\n\r\n{body}")
+
+
+def test_serve_ls_with_nul_byte_replies_with_an_error(running):
+    reply = raw(running, "GET /api/ls?path=a%00b HTTP/1.0\r\nHost: localhost\r\n\r\n")
+    assert reply and "error" in reply
+
+
+@pytest.mark.parametrize("body", ['["x"]', "{}", '{"file":null}', '{"file":3}', "null"])
+def test_serve_bad_post_bodies_get_an_error_reply(running, body):
+    reply = post(running, body)
+    assert reply and '"error"' in reply
+
+
+def test_serve_negative_content_length_does_not_hang(running):
+    reply = post(running, "", length=-1)
+    assert reply is not None and '"error"' in reply
+
+
+def test_serve_content_type_must_be_exactly_json(running):
+    assert " 403 " in post(running, '{"file":"g.txt"}', ctype="text/plain;x=json").split("\r\n")[0] + " "
+    assert " 200 " in post(running, '{"file":"g.txt"}', ctype="application/json; charset=utf-8").split("\r\n")[0] + " "

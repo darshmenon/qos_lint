@@ -8,6 +8,39 @@ It checks reliability, durability, deadline, liveliness and liveliness lease
 duration. It needs Python 3.8 or newer and nothing else. A sourced ROS 2 setup
 is only needed to scan a running graph.
 
+## A real case
+
+Two ordinary `ros2` commands on one machine: a best-effort publisher and a reliable subscriber on the same topic.
+
+```bash
+ros2 topic pub /scan std_msgs/msg/String "{data: hi}" --qos-reliability best_effort &
+ros2 topic echo /scan std_msgs/msg/String --qos-reliability reliable
+```
+
+The subscriber receives nothing. The only hint is one line in its own log, which names neither node, the reason nor a fix:
+
+```
+[WARN] [_ros2cli_3443007]: New publisher discovered on topic '/scan', offering incompatible QoS. No messages will be received from it. Last incompatible policy: RELIABILITY
+```
+
+`ros2 topic info -v /scan` lists both settings (BEST_EFFORT and RELIABLE) but does not say they cannot connect. With a second terminal on the same graph:
+
+```bash
+qos_lint -t /scan
+```
+
+```
+/scan: Reliability mismatch
+  publisher   /_ros2cli_3443006 offers BEST_EFFORT
+  subscriber  /_ros2cli_3443007 requests RELIABLE
+  why: The subscriber demands that every message is delivered (RELIABLE), but the publisher only sends best effort and never retransmits.
+  fix: Set the subscriber to BEST_EFFORT (usual for sensor data, qos_profile_sensor_data), or set the publisher to RELIABLE.
+
+1 mismatch(es) in 1 publisher/subscriber pair(s) on 1 topic(s).
+```
+
+Exit code 1. (The node names are the throwaway ones `ros2 topic` creates; in your system they are your own nodes.)
+
 ## Install and first run
 
 ```bash
