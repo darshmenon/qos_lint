@@ -230,3 +230,98 @@ def test_warning_explains_why_and_how_to_fix(capsys):
     qos_lint.main([str(WARNING_ONLY)])
     out = capsys.readouterr().out
     assert "why:" in out and "fix:" in out
+
+
+def demo_topics():
+    return qos_lint.parse_dump(qos_lint.DEMO_DUMP)
+
+
+def test_html_report_is_self_contained_and_marks_every_result():
+    page = qos_lint.html_report(demo_topics())
+    assert page.startswith("<!doctype html>")
+    assert "http://" not in page and "https://" not in page and "<script" not in page and "src=" not in page
+    assert "prefers-color-scheme:dark" in page and 'data-theme="dark"' in page
+    assert "FAIL: 5 QoS mismatch(es)" in page
+    assert page.count("✕ mismatch") >= 5 and "✓ compatible" in page
+    for m in qos_lint.lint(demo_topics())[0]:
+        assert m.why.replace("'", "&#x27;") in page and m.fix.replace("'", "&#x27;") in page
+    assert page.count("<tr>") >= 25 + 5  # every check in the table, plus the matrices
+
+
+def test_html_report_marks_the_conflicting_setting_in_the_endpoint_table():
+    page = qos_lint.html_report(demo_topics())
+    assert '<td class="bad cell fail"><b>✕</b> BEST_EFFORT</td>' in page
+    assert '<td class="bad cell fail"><b>✕</b> RELIABLE</td>' in page
+
+
+def test_html_report_warning_and_strict_banners():
+    topics = qos_lint.parse_dump(WARNING_ONLY.read_text())
+    assert "PASS with warnings" in qos_lint.html_report(topics)
+    assert "FAIL (strict)" in qos_lint.html_report(topics, strict=True)
+    assert "! unchecked" in qos_lint.html_report(topics)
+
+
+def test_html_report_escapes_names():
+    topics = qos_lint.parse_dump(qos_lint.DEMO_DUMP.replace("lidar_driver", "<img src=x onerror=alert(1)>"))
+    page = qos_lint.html_report(topics)
+    assert "<img src=x" not in page and "&lt;img src=x" in page
+
+
+def test_html_flag_writes_the_file_and_keeps_the_exit_code(tmp_path, capsys):
+    out = tmp_path / "r.html"
+    assert qos_lint.main(["--demo", "--html", str(out)]) == 1
+    assert "FAIL" in out.read_text(encoding="utf-8")
+    assert "Reliability mismatch" in capsys.readouterr().out
+    assert qos_lint.main(["--demo", "--html", str(tmp_path / "no_dir" / "r.html")]) == 2
+    assert "cannot write" in capsys.readouterr().err
+
+
+def start_server(root):
+    import threading
+    server, _ = qos_lint.make_server(root, 0)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, f"http://127.0.0.1:{server.server_address[1]}"
+
+
+def request(url, body=None, host=None, content_type="application/json"):
+    import urllib.error
+    import urllib.request
+    req = urllib.request.Request(url, data=None if body is None else json.dumps(body).encode(),
+                                 headers={"Content-Type": content_type} if body is not None else {})
+    if host:
+        req.add_header("Host", host)
+    try:
+        with urllib.request.urlopen(req) as response:
+            return response.status, response.read().decode()
+    except urllib.error.HTTPError as error:
+        return error.code, error.read().decode()
+
+
+def test_serve_lists_dumps_checks_one_and_stays_inside_the_folder(tmp_path):
+    (tmp_path / "graph.txt").write_text(qos_lint.DEMO_DUMP)
+    (tmp_path / "notes.txt").write_text("not a dump")
+    (tmp_path / "sub").mkdir()
+    server, base = start_server(tmp_path)
+    try:
+        assert request(base + "/")[0] == 200
+        listing = json.loads(request(base + "/api/ls?path=")[1])
+        assert {(e["name"], e["dump"]) for e in listing["entries"]} == {("graph.txt", True), ("sub", False)}
+        status, body = request(base + "/api/check", {"file": "graph.txt"})
+        assert "FAIL: 5 QoS mismatch" in json.loads(body)["html"]
+        assert "outside the folder" in json.loads(request(base + "/api/ls?path=..")[1])["error"]
+        assert "outside the folder" in json.loads(request(base + "/api/check", {"file": "../../etc/passwd"})[1])["error"]
+        assert "no topics found" in json.loads(request(base + "/api/check", {"file": "notes.txt"})[1])["error"]
+        assert request(base + "/api/check", {"file": "graph.txt"}, host="evil.example")[0] == 403
+        assert request(base + "/api/check", {"file": "graph.txt"}, content_type="text/plain")[0] == 403
+        assert request(base + "/", host="evil.example:80")[0] == 403
+        assert server.server_address[0] == "127.0.0.1"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_serve_rejects_other_input_and_a_missing_folder(tmp_path, capsys):
+    with pytest.raises(SystemExit):
+        qos_lint.main(["--serve", str(tmp_path), "--demo"])
+    assert qos_lint.main(["--serve", str(tmp_path / "missing")]) == 2
+    assert "not a folder" in capsys.readouterr().err

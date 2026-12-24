@@ -62,8 +62,12 @@ qos_lint --save graph.txt        # scan and keep the dump
 qos_lint graph.txt               # check a saved dump
 qos_lint --json graph.txt        # machine-readable result
 qos_lint --strict graph.txt      # warnings also fail the run
+qos_lint graph.txt --html r.html # also write a visual HTML report
+qos_lint --serve ~/dumps         # click-pick a saved dump in a local web page
 ros2 topic info -v /scan | qos_lint -
 ```
+
+`--html FILE` writes one self-contained page (no network, light and dark) with, per topic, a publisher/subscriber matrix and a table of each endpoint's QoS with the conflicting settings marked, then every finding with why and fix, and a table of every check. Every result carries a mark and a word (✓ ✕ !), never colour alone. `--serve [FOLDER]` opens the same report in a browser page where you click a saved dump; it listens on 127.0.0.1 only and cannot read outside the folder it was started in.
 
 A live scan needs a sourced ROS 2 setup and running nodes. Without ROS, check a dump someone else saved with `--save`.
 

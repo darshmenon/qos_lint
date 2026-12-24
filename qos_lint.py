@@ -2,12 +2,14 @@
 """Find ROS 2 publisher/subscriber pairs whose QoS settings cannot connect."""
 
 import argparse
+import html
 import json
 import math
 import re
 import subprocess
 import sys
 from dataclasses import asdict, dataclass, field
+from pathlib import Path
 
 # Higher rank means a stronger guarantee. A publisher must offer at least what
 # the subscriber requests. Values not listed here (UNKNOWN, SYSTEM_DEFAULT)
@@ -479,6 +481,290 @@ def scan(names, no_daemon=False):
     return "".join(blocks)
 
 
+POLICY_ORDER = ("Reliability", "Durability", "Deadline", "Liveliness", "Liveliness lease duration")
+WARNING_WHY = "UNKNOWN or SYSTEM_DEFAULT values cannot be compared, so this pair may still fail to connect."
+WARNING_FIX = "Set the policy explicitly on one side, or re-run on a live system where the middleware reports real values."
+
+# same design tokens and layout rules as the bag_diff report: one page, light and dark, marks plus words, never colour alone
+HTML_STYLE = """
+:root{color-scheme:light;--surface:#fcfcfb;--page:#f9f9f7;--ink:#0b0b0b;--ink2:#52514e;--muted:#898781;
+--grid:#e1e0d9;--axis:#c3c2b7;--series:#2a78d6;--critical:#d03b3b;--warn:#8a5a00;--good-text:#006300;--band:rgba(11,11,11,.07)}
+@media (prefers-color-scheme:dark){:root:where(:not([data-theme="light"])){color-scheme:dark;--surface:#1a1a19;--page:#0d0d0d;
+--ink:#f0efec;--ink2:#c3c2b7;--grid:#2c2c2a;--axis:#383835;--series:#3987e5;--critical:#e66767;--warn:#e0b341;--good-text:#0ca30c;--band:rgba(255,255,255,.08)}}
+:root[data-theme="dark"]{color-scheme:dark;--surface:#1a1a19;--page:#0d0d0d;--ink:#f0efec;--ink2:#c3c2b7;--grid:#2c2c2a;
+--axis:#383835;--series:#3987e5;--critical:#e66767;--warn:#e0b341;--good-text:#0ca30c;--band:rgba(255,255,255,.08)}
+*{box-sizing:border-box}body{margin:0;background:var(--page);color:var(--ink);font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:920px;margin:0 auto;padding:24px 16px 48px}
+h1{font-size:20px;margin:0 0 4px}h2{font-size:15px;margin:0 0 2px}
+.card{background:var(--surface);border:1px solid var(--grid);border-radius:10px;padding:16px;margin:16px 0}
+.sub{color:var(--ink2);margin:0 0 12px;font-size:13px}
+.banner{display:flex;gap:10px;align-items:center;font-size:18px;font-weight:600}
+.icon{display:inline-flex;width:26px;height:26px;border-radius:50%;align-items:center;justify-content:center;font-size:15px;color:#fff;background:var(--critical)}
+.icon.ok{background:#0ca30c}.icon.warn{background:var(--warn)}
+.tag{font-weight:600;color:var(--good-text);white-space:nowrap}.tag.fail{color:var(--critical)}.tag.warn{color:var(--warn)}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:12px}th,td{text-align:left;padding:4px 8px;border-top:1px solid var(--grid);vertical-align:top}
+th{font-weight:600;color:var(--ink2)}td.bad{background:var(--band)}
+.cell b{font-weight:600}.cell.fail b{color:var(--critical)}.cell.warn b{color:var(--warn)}.cell.ok b{color:var(--good-text)}
+.finding{border-top:1px solid var(--grid);padding:10px 0}.finding:first-of-type{border-top:0}
+.finding code{font-size:12px;background:var(--band);padding:1px 5px;border-radius:4px}
+.why,.fix{margin:2px 0 0;color:var(--ink2);font-size:13px}.fix b,.why b{color:var(--ink)}
+summary{cursor:pointer;color:var(--ink2)}
+"""
+
+
+def endpoint_value(qos, policy):
+    raw = qos.get(policy)
+    if raw is None:
+        return "?"
+    if policy in DURATIONS:
+        ns = duration_ns(raw)
+        return raw if ns is None else show_duration(ns)
+    return raw
+
+
+def pair_results(topics):
+    """One row per (publisher, subscriber, policy): status is ok, mismatch or unknown."""
+    rows = []
+    for topic in topics:
+        for pub in topic.publishers:
+            for sub in topic.subscriptions:
+                found, skipped = check_pair(topic.name, pub, sub)
+                bad = {m.policy: m for m in found}
+                for policy in POLICY_ORDER:
+                    status = "mismatch" if policy in bad else "unknown" if policy in skipped else "ok"
+                    rows.append({
+                        "topic": topic.name, "publisher": pub.node, "subscription": sub.node, "policy": policy,
+                        "offered": endpoint_value(pub.qos, policy), "requested": endpoint_value(sub.qos, policy),
+                        "status": status, "mismatch": bad.get(policy),
+                    })
+    return rows
+
+
+def html_report(topics, title="qos_lint report", strict=False):
+    """The result as one self-contained HTML page: per topic a publisher/subscriber matrix and a QoS table with the
+    conflicting settings marked, each finding with why and fix, and a table of every check."""
+    esc = html.escape
+    rows = pair_results(topics)
+    mismatches = [r for r in rows if r["status"] == "mismatch"]
+    warned = {(r["topic"], r["publisher"], r["subscription"]) for r in rows if r["status"] == "unknown"}
+    pairs = len({(r["topic"], r["publisher"], r["subscription"]) for r in rows})
+    if mismatches:
+        mark, cls, word = "✕", "", f"FAIL: {len(mismatches)} QoS mismatch(es) in {pairs} publisher/subscriber pair(s)"
+    elif warned and strict:
+        mark, cls, word = "✕", "", f"FAIL (strict): {len(warned)} pair(s) could not be fully checked"
+    elif warned:
+        mark, cls, word = "!", " warn", f"PASS with warnings: {len(warned)} pair(s) could not be fully checked"
+    else:
+        mark, cls, word = "✓", " ok", f"PASS: no mismatch in {pairs} publisher/subscriber pair(s)"
+    parts = [f'<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+             f"<title>{esc(title)}</title><style>{HTML_STYLE}</style></head><body><main><h1>{esc(title)}</h1>"
+             f'<div class="card"><div class="banner"><span class="icon{cls}" aria-hidden="true">{mark}</span><span>{esc(word)}</span></div>'
+             f'<p class="sub">{len(topics)} topic(s), {pairs} pair(s), {len(rows)} check(s). A mark (✓ ✕ !) and a word go with every result; colour is only a second cue.</p></div>']
+
+    for topic in topics:
+        mine = [r for r in rows if r["topic"] == topic.name]
+        bad_here = [r for r in mine if r["status"] == "mismatch"]
+        warn_here = [r for r in mine if r["status"] == "unknown"]
+        tag = ('<span class="tag fail">✕ mismatch</span>' if bad_here else '<span class="tag warn">! unchecked values</span>'
+               if warn_here else '<span class="tag">✓ compatible</span>')
+        parts.append(f'<section class="card"><h2>{esc(topic.name)} {tag}</h2>')
+        if not (topic.publishers and topic.subscriptions):
+            parts.append(f'<p class="sub">{len(topic.publishers)} publisher(s) and {len(topic.subscriptions)} subscriber(s): nothing to compare.</p></section>')
+            continue
+        parts.append('<p class="sub">Who can talk to whom. Each cell is one publisher and one subscriber.</p><div class="scroll"><table><tr><th>publisher \\ subscriber</th>'
+                     + "".join(f"<th>{esc(s.node)}</th>" for s in topic.subscriptions) + "</tr>")
+        for pub in topic.publishers:
+            parts.append(f"<tr><th>{esc(pub.node)}</th>")
+            for sub in topic.subscriptions:
+                cell = [r for r in mine if r["publisher"] == pub.node and r["subscription"] == sub.node]
+                bad = [r["policy"] for r in cell if r["status"] == "mismatch"]
+                unk = [r["policy"] for r in cell if r["status"] == "unknown"]
+                text = []
+                if bad:
+                    text.append(f'<b>✕ mismatch</b>: {esc(", ".join(bad))}')
+                if unk:
+                    text.append(f'<b>! could not check</b>: {esc(", ".join(unk))}')
+                kind = "fail" if bad else "warn" if unk else "ok"
+                parts.append(f'<td class="cell {kind}">{"<br>".join(text) if text else "<b>✓ compatible</b>"}</td>')
+            parts.append("</tr>")
+        parts.append("</table></div>")
+
+        ends = [("publisher", p) for p in topic.publishers] + [("subscriber", s) for s in topic.subscriptions]
+        parts.append('<p class="sub" style="margin-top:14px">The QoS each endpoint reports. A ✕ marks a setting that takes part in a mismatch, a ! a value that cannot be judged.</p>'
+                     '<div class="scroll"><table><tr><th>setting</th>'
+                     + "".join(f"<th>{role}<br>{esc(ep.node)}</th>" for role, ep in ends) + "</tr>")
+        for policy in POLICY_ORDER:
+            parts.append(f"<tr><th>{esc(policy)}</th>")
+            for role, ep in ends:
+                value = esc(endpoint_value(ep.qos, policy))
+                if role == "publisher":
+                    mine_rows = [r for r in mine if r["publisher"] == ep.node and r["policy"] == policy]
+                else:
+                    mine_rows = [r for r in mine if r["subscription"] == ep.node and r["policy"] == policy]
+                if any(r["status"] == "mismatch" for r in mine_rows):
+                    parts.append(f'<td class="bad cell fail"><b>✕</b> {value}</td>')
+                elif any(r["status"] == "unknown" for r in mine_rows):
+                    parts.append(f'<td class="cell warn"><b>!</b> {value}</td>')
+                else:
+                    parts.append(f"<td>{value}</td>")
+            parts.append("</tr>")
+        parts.append("</table></div></section>")
+
+    if mismatches or warned:
+        parts.append('<section class="card"><h2>What is wrong, why it matters, how to fix it</h2>')
+        for r in mismatches:
+            m = r["mismatch"]
+            parts.append(f'<div class="finding"><div><code>{esc(m.policy)}</code> <b>{esc(m.topic)}</b>: publisher {esc(m.publisher)} offers '
+                         f'<b>{esc(m.offered)}</b>, subscriber {esc(m.subscription)} requests <b>{esc(m.requested)}</b></div>'
+                         f'<p class="why"><b>Why:</b> {esc(m.why)}</p><p class="fix"><b>Fix:</b> {esc(m.fix)}</p></div>')
+        for topic_name, pub_node, sub_node in sorted(warned):
+            names = ", ".join(r["policy"] for r in rows if (r["topic"], r["publisher"], r["subscription"]) == (topic_name, pub_node, sub_node)
+                              and r["status"] == "unknown")
+            parts.append(f'<div class="finding"><div><code>! unchecked</code> <b>{esc(topic_name)}</b>: {esc(pub_node)} to {esc(sub_node)}, could not check {esc(names)}</div>'
+                         f'<p class="why"><b>Why:</b> {esc(WARNING_WHY)}</p><p class="fix"><b>Fix:</b> {esc(WARNING_FIX)}</p></div>')
+        parts.append("</section>")
+
+    parts.append('<section class="card"><details><summary>Table of every check</summary><div class="scroll"><table>'
+                 "<tr><th>Result</th><th>Topic</th><th>Publisher</th><th>Subscriber</th><th>Setting</th><th>Offered</th><th>Requested</th></tr>")
+    for r in rows:
+        label = {"ok": "✓ ok", "mismatch": "✕ mismatch", "unknown": "! unchecked"}[r["status"]]
+        parts.append(f'<tr><td>{label}</td><td>{esc(r["topic"])}</td><td>{esc(r["publisher"])}</td><td>{esc(r["subscription"])}</td>'
+                     f'<td>{esc(r["policy"])}</td><td>{esc(r["offered"])}</td><td>{esc(r["requested"])}</td></tr>')
+    parts.append("</table></div></details></section></main></body></html>")
+    return "".join(parts)
+
+
+SERVE_PAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>qos_lint</title><style>""" + HTML_STYLE + """
+.grid{display:grid;grid-template-columns:minmax(260px,340px) 1fr;gap:16px;align-items:start}
+@media (max-width:760px){.grid{grid-template-columns:1fr}}
+.crumb{font-size:12px;color:var(--ink2);word-break:break-all;margin:0 0 8px}
+.item{padding:5px 0;border-top:1px solid var(--grid);cursor:pointer;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.item:first-child{border-top:0}.item.on{font-weight:600}
+iframe{width:100%;height:78vh;border:1px solid var(--grid);border-radius:10px;background:var(--surface)}
+.msg{color:var(--critical);font-size:13px}
+</style></head><body><main><h1>qos_lint</h1><p class="sub">Click a folder to open it, then click a saved graph dump (the output of <code>ros2 topic info -v</code>) to check it. Runs only on this computer.</p>
+<div class="grid"><div class="card"><div class="crumb" id="crumb"></div><div id="list"></div></div>
+<div><p class="msg" id="msg"></p><iframe id="out" title="report" hidden></iframe></div></div></main>
+<script>
+const $=i=>document.getElementById(i);
+function esc(t){return t.replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]))}
+async function ls(p){const r=await fetch("/api/ls?path="+encodeURIComponent(p));const d=await r.json();if(d.error){$("msg").textContent=d.error;return}
+$("crumb").textContent=d.root+(d.path?"/"+d.path:"");let h="";
+if(d.path)h+='<div class="item" data-d="'+esc(d.parent)+'">⬑ up</div>';
+d.entries.forEach(e=>{const rel=(d.path?d.path+"/":"")+e.name;
+h+=e.dump?'<div class="item" data-f="'+esc(rel)+'" title="'+esc(rel)+'">▣ '+esc(e.name)+'</div>':'<div class="item" data-d="'+esc(rel)+'">▸ '+esc(e.name)+'</div>'});
+if(!d.entries.length)h+='<p class="sub">Nothing here.</p>';$("list").innerHTML=h}
+$("list").addEventListener("click",async e=>{const t=e.target;if(t.dataset.d!==undefined){ls(t.dataset.d);return}
+if(t.dataset.f===undefined)return;document.querySelectorAll(".item").forEach(i=>i.classList.toggle("on",i===t));$("msg").textContent="Checking...";
+const r=await fetch("/api/check",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({file:t.dataset.f})});
+const d=await r.json();if(d.error){$("msg").textContent=d.error;return}$("msg").textContent="";$("out").hidden=false;$("out").srcdoc=d.html});
+ls("");
+</script></body></html>"""
+
+
+def looks_like_dump(path):
+    try:
+        if not path.is_file() or path.stat().st_size > 5_000_000:
+            return False
+        with open(path, "rb") as handle:
+            return b"Topic:" in handle.read(65536)
+    except OSError:
+        return False
+
+
+def make_server(root, port):
+    """The local page's server: browse folders under root, click a saved dump, see the report.
+    It listens on 127.0.0.1 only, never leaves root, and rejects requests whose Host is not localhost."""
+    import http.server
+    import urllib.parse
+    root = Path(root).resolve()
+
+    def inside(rel):
+        path = (root / rel).resolve()
+        if path != root and root not in path.parents:
+            raise LintError("that path is outside the folder qos_lint was started in")
+        return path
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def reply(self, code, body, kind):
+            data = body.encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", kind + "; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(data)
+
+        def local(self):
+            host = (self.headers.get("Host") or "").rsplit(":", 1)[0]
+            if host not in ("127.0.0.1", "localhost"):
+                self.reply(403, json.dumps({"error": "forbidden host"}), "application/json")
+                return False
+            return True
+
+        def do_GET(self):
+            if not self.local():
+                return
+            url = urllib.parse.urlparse(self.path)
+            if url.path == "/":
+                return self.reply(200, SERVE_PAGE, "text/html")
+            if url.path != "/api/ls":
+                return self.reply(404, json.dumps({"error": "not found"}), "application/json")
+            try:
+                folder = inside(urllib.parse.parse_qs(url.query).get("path", [""])[0])
+                if not folder.is_dir():
+                    raise LintError("not a folder")
+                entries = []
+                for item in sorted(folder.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower())):
+                    if item.name.startswith("."):
+                        continue
+                    if item.is_dir():
+                        entries.append({"name": item.name, "dump": False})
+                    elif looks_like_dump(item):
+                        entries.append({"name": item.name, "dump": True})
+                parent = str(folder.parent.relative_to(root)) if folder != root else ""
+                self.reply(200, json.dumps({"root": root.name, "path": "" if folder == root else str(folder.relative_to(root)),
+                                            "parent": "" if parent == "." else parent, "entries": entries}), "application/json")
+            except (LintError, OSError) as exc:
+                self.reply(200, json.dumps({"error": str(exc)}), "application/json")
+
+        def do_POST(self):
+            if not self.local() or self.path != "/api/check" or "json" not in (self.headers.get("Content-Type") or ""):
+                return self.reply(403, json.dumps({"error": "forbidden"}), "application/json")
+            try:
+                size = int(self.headers.get("Content-Length") or 0)
+                if size > 10000:
+                    raise LintError("request too large")
+                name = json.loads(self.rfile.read(size) or b"{}")["file"]
+                topics = parse_dump(inside(name).read_text(encoding="utf-8"))
+                self.reply(200, json.dumps({"html": html_report(topics, "qos_lint: " + name)}), "application/json")
+            except (LintError, OSError, KeyError, ValueError) as exc:
+                self.reply(200, json.dumps({"error": f"{exc}. {HINT_DUMP}" if isinstance(exc, LintError) else str(exc)}), "application/json")
+
+    return http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler), root
+
+
+def serve(root, port, open_browser=True):
+    import threading
+    server, root = make_server(root, port)
+    url = f"http://127.0.0.1:{server.server_address[1]}/"
+    print(f"qos_lint is serving {root} at {url}  (Ctrl+C to stop)")
+    if open_browser:
+        threading.Timer(0.5, lambda: __import__("webbrowser").open(url)).start()
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+    return 0
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(
         prog="qos_lint",
@@ -488,6 +774,8 @@ def main(argv=None):
   qos_lint --demo                  try it without ROS, on a built-in example
   qos_lint                         scan the running ROS 2 graph
   qos_lint graph.txt               check a saved dump
+  qos_lint graph.txt --html r.html also write a visual HTML report
+  qos_lint --serve ~/dumps         click-pick a saved dump in a local web page
   ros2 topic info -v /scan | qos_lint -
 
 exit codes: 0 no mismatch, 1 mismatch found (or a warning with --strict),
@@ -503,12 +791,23 @@ exit codes: 0 no mismatch, 1 mismatch found (or a warning with --strict),
     parser.add_argument(
         "--no-daemon", action="store_true", help="live scan without the ros2 daemon"
     )
+    parser.add_argument("--html", metavar="FILE", help="also write a self-contained HTML report to FILE")
+    parser.add_argument("--serve", nargs="?", const=".", metavar="FOLDER",
+                        help="open a local web page to click-pick a saved dump under FOLDER (default: here) and see the report")
+    parser.add_argument("--port", type=int, default=8765, help="port for --serve (default 8765, 0 picks a free one)")
     parser.add_argument("--demo", action="store_true", help="check a built-in example dump (no ROS needed)")
     parser.add_argument("--json", action="store_true", help="print the result as JSON")
     parser.add_argument(
         "--strict", action="store_true", help="exit 1 on warnings too (UNKNOWN or SYSTEM_DEFAULT values)"
     )
     args = parser.parse_args(argv)
+    if args.serve is not None:
+        if args.dump or args.topic or args.save or args.no_daemon or args.demo or args.html:
+            parser.error("--serve takes a folder only, no other input")
+        if not Path(args.serve).is_dir():
+            print(f"qos_lint: {args.serve} is not a folder", file=sys.stderr)
+            return 2
+        return serve(args.serve, args.port)
     if args.dump and (args.topic or args.save or args.no_daemon):
         parser.error("--topic, --save and --no-daemon only apply to a live scan")
     if args.demo and (args.dump or args.topic or args.save or args.no_daemon):
@@ -537,6 +836,13 @@ exit codes: 0 no mismatch, 1 mismatch found (or a warning with --strict),
         return 2
 
     mismatches, warnings, pairs = lint(topics)
+    if args.html:
+        try:
+            with open(args.html, "w", encoding="utf-8") as handle:
+                handle.write(html_report(topics, strict=args.strict))
+        except OSError as error:
+            print(f"qos_lint: cannot write {args.html}: {error.strerror or error}", file=sys.stderr)
+            return 2
     if args.json:
         result = {
             "mismatches": [asdict(m) for m in mismatches],
