@@ -44,7 +44,7 @@ Exit code 1. (The node names are the throwaway ones `ros2 topic` creates; in you
 ## Install and first run
 
 ```bash
-pip install git+https://github.com/darshmenon/qos_lint.git
+pip install qos-lint
 qos_lint --demo
 ```
 
@@ -121,7 +121,7 @@ With `--strict` a warning (a value that could not be judged) also gives exit cod
 Save a dump from a launched system once, then gate on it:
 
 ```yaml
-- run: pip install git+https://github.com/darshmenon/qos_lint.git
+- run: pip install qos-lint
 - run: qos_lint --strict graph.txt
 ```
 
