@@ -5,10 +5,15 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "qos-lint"
 version = "0.1.0"
+authors = [{name = "darshmenon"}]
 description = "Find ROS 2 publisher/subscriber pairs whose QoS settings cannot connect"
 dynamic = ["readme"]
 requires-python = ">=3.8"
 license = {text = "Apache-2.0"}
+
+[project.urls]
+Repository = "https://github.com/darshmenon/qos_lint"
+Issues = "https://github.com/darshmenon/qos_lint/issues"
 
 [project.scripts]
 qos_lint = "qos_lint:main"
